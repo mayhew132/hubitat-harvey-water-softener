@@ -1,0 +1,17 @@
+{
+  "packageName": "Harvey i-Lid Water Softener",
+  "author": "Guy Mayhew",
+  "version": "1.0.1",
+  "dateReleased": "2026-12-27",
+  "documentationLink": "https://github.com/mayhew132/hubitat-harvey-water-softener",
+  "releaseNotes": "1.0.1 - First public version.",
+  "drivers": [
+    {
+      "id": "7df3776e-3aec-40ff-82eb-207261861efb",
+      "name": "Harvey i-Lid Water Softener",
+      "namespace": "gmayhew",
+      "location": "https://raw.githubusercontent.com/mayhew132/hubitat-harvey-water-softener/main/harvey-ilid-water-softener.groovy",
+      "required": true
+    }
+  ]
+}
