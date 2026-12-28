@@ -59,11 +59,14 @@ The first readings appear within a few seconds. Update Status says OK, or tells 
 | `lastUpdated` | When Hubitat last checked successfully |
 | `updateStatus` | OK, or what went wrong |
 
+While the lid is off, the salt readings stay as they were, because it's the lid that measures the salt.
+
 ## Using It in Rules
 
 - Use `saltLevel` for a low salt alert. Harvey's own data marks 10% as red.
 - Give `healthStatus` an alert of its own. If the lid's batteries run out, the last salt reading stays where it was and looks fine.
-- The softener is checked every 6 hours, day and night. If a rule plays a sound, limit it to the hours you want. You can change this to every 3, 12 or 24 hours in Preferences, but the lid only reports now and then, so checking more often won't bring newer readings.
+- The softener is checked every 6 hours, which is plenty for the salt. The lid also sends a new reading when it's lifted or put back, so if you want to know sooner that it's been left off, choose every 30 minutes or every hour in Preferences. (Every 3, 12 or 24 hours are there too.)
+- The checks run day and night. If a rule plays a sound, limit it to the hours you want.
 
 ## Your Password
 
@@ -81,6 +84,8 @@ Debug logging leaves out the softener's name, address and serial numbers, so you
 | Asked for a sign-in step this driver can't do | Open the app and finish whatever it asks for |
 | No softener found | Check that the right app is chosen in Preferences, and that the softener shows in that app |
 | Anything else | It tries again after 10, 30 and 60 minutes, then at the next check. To see each step, turn on debug logging and press Refresh |
+
+After any of the first 3, the scheduled checks wait about 6 hours before trying again. Saving Preferences or pressing Refresh tries again straight away.
 
 If your account has more than 1 softener, the driver shows the first.
 

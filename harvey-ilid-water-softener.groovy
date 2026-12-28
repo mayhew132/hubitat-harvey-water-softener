@@ -17,13 +17,18 @@
  *    2. Swap the sign-in for temporary Amazon keys (GetId, then GetCredentialsForIdentity).
  *    3. Read the softener with a request signed with those keys (AWS Signature Version 4).
  *
- *  The lid only reports now and then (Home Assistant checks once a day), so checking often
- *  gains nothing. healthStatus goes offline when the lid hasn't reported for three days, the
- *  same limit as Home Assistant: until then the last readings can look fine when they are old.
+ *  The lid sends new readings when it is lifted or put back, and otherwise only now and then.
+ *  So a few checks a day are plenty for the salt, and frequent ones are for finding out sooner
+ *  that the lid has been left off. healthStatus goes offline when the lid hasn't reported for
+ *  three days, the same limit as Home Assistant: until then old readings can look fine.
  *
  *  1.0.0  27 Dec 2026  First version.
  *  1.0.1  27 Dec 2026  First public version. Adds the import address, and keeps the softener's
  *                      name (often a home address) and serial numbers out of the log.
+ *  1.1.0  28 Dec 2026  Can check every 30 minutes or every hour. Keeps the last salt readings
+ *                      while the lid is off, as it is the lid that measures the salt. When
+ *                      someone has to put something right, such as a wrong password, scheduled
+ *                      checks wait about 6 hours before trying again.
  *
  *  https://github.com/mayhew132/hubitat-harvey-water-softener
  *  Licensed under the Apache License 2.0, like the library it is ported from:
@@ -44,7 +49,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-@Field static final String VERSION = "1.0.1"
+@Field static final String VERSION = "1.1.0"
 
 @Field static final String REGION = "eu-west-1"
 @Field static final String API_HOST = "y7xyrocicl.execute-api.eu-west-1.amazonaws.com"
@@ -83,6 +88,9 @@ import javax.crypto.spec.SecretKeySpec
                                     "UserNotConfirmedException", "PasswordResetRequiredException"]
 
 @Field static final List RETRY_MINUTES = [10, 30, 60]
+// How long scheduled checks wait when trying again won't help. Under 6 hours, so that the
+// check 6 hours later goes ahead.
+@Field static final Long HOLD_MS = 5L * 3600 * 1000
 @Field static final Long STALE_MS = 3L * 24 * 3600 * 1000
 
 // The parts of a reply that go in the debug log. The rest can say who or where someone is.
@@ -116,7 +124,7 @@ metadata {
         input name: "brand", type: "enum", title: "App you use for the softener", options: [harvey: "myHarvey", aquacell: "AquaCell"], defaultValue: "harvey", required: true
         input name: "email", type: "text", title: "Email address you sign in to the app with", required: true
         input name: "password", type: "password", title: "Password for the app", description: "Stored on this hub and in its backups", required: true
-        input name: "checkEvery", type: "enum", title: "How often to check", options: ["3": "Every 3 hours", "6": "Every 6 hours", "12": "Every 12 hours", "24": "Once a day"], defaultValue: "6"
+        input name: "checkEvery", type: "enum", title: "How often to check", options: ["0": "Every 30 minutes", "1": "Every hour", "3": "Every 3 hours", "6": "Every 6 hours", "12": "Every 12 hours", "24": "Once a day"], defaultValue: "6"
         input name: "txtEnable", type: "bool", title: "Log changes", defaultValue: true
         input name: "logEnable", type: "bool", title: "Debug logging (turns itself off after 30 minutes)", defaultValue: false
     }
@@ -143,16 +151,31 @@ void uninstalled() {
 void initialize() {
     unschedule()
     state.retries = 0
-    Integer every = (settings.checkEvery ?: "6").toString().toInteger()
+    state.remove("holdUntil")
+    String every = settings.checkEvery?.toString() ?: "6"         // hours; 0 is every 30 minutes
     Random rnd = new Random()
-    String hours = (rnd.nextInt(every)..23).step(every).join(",")
-    schedule("${rnd.nextInt(60)} ${rnd.nextInt(60)} ${hours} * * ?", "scheduledCheck")
+    String minutes = rnd.nextInt(60).toString()
+    String hours = "*"
+    if (every == "0") {
+        minutes = "${rnd.nextInt(30)}/30"                         // 7/30 is 7 and 37 minutes past
+    } else {
+        Integer gap = every.toInteger()
+        hours = (rnd.nextInt(gap)..23).step(gap).join(",")
+    }
+    schedule("${rnd.nextInt(60)} ${minutes} ${hours} * * ?", "scheduledCheck")
     runIn(2, "retryCheck")
 }
 
 void refresh() { startCheck() }
-void scheduledCheck() { startCheck() }
 void retryCheck() { startCheck() }
+
+void scheduledCheck() {
+    if (now() < ((state.holdUntil ?: 0) as Long)) {
+        logDebug "Skipping this check: ${device.currentValue('updateStatus')}"
+        return
+    }
+    startCheck()
+}
 
 // ---------------------------------------------------------------- 1. sign in
 
@@ -275,15 +298,18 @@ void onSofteners(resp, data) {
         return
     }
 
-    // The cloud leaves a side's percentage out when that side is at zero.
-    Integer left = toInt(s.salt.leftPercent) ?: 0
-    Integer right = toInt(s.salt.rightPercent) ?: 0
-    sendIfChanged("saltLeftSide", left, "%")
-    sendIfChanged("saltRightSide", right, "%")
-    sendIfChanged("saltLevel", Math.min(left, right), "%")
-    sendIfChanged("saltDaysRemaining", toInt(s.salt.daysLeft), "days")
-    sendIfChanged("saltLeftSideDays", toInt(s.salt.leftDays), "days")
-    sendIfChanged("saltRightSideDays", toInt(s.salt.rightDays), "days")
+    // The lid measures the salt, so its salt readings are wrong while it is off: keep the last ones.
+    if (s.lidInPlace != false) {
+        // The cloud leaves a side's percentage out when that side is at zero.
+        Integer left = toInt(s.salt.leftPercent) ?: 0
+        Integer right = toInt(s.salt.rightPercent) ?: 0
+        sendIfChanged("saltLeftSide", left, "%")
+        sendIfChanged("saltRightSide", right, "%")
+        sendIfChanged("saltLevel", Math.min(left, right), "%")
+        sendIfChanged("saltDaysRemaining", toInt(s.salt.daysLeft), "days")
+        sendIfChanged("saltLeftSideDays", toInt(s.salt.leftDays), "days")
+        sendIfChanged("saltRightSideDays", toInt(s.salt.rightDays), "days")
+    }
     sendIfChanged("battery", toInt(s.battery), "%")
     if (s.lidInPlace != null) sendIfChanged("lidInPlace", s.lidInPlace ? "yes" : "no")
     sendIfChanged("wifiStrength", s.wifiLevel?.toString()?.toLowerCase())
@@ -297,6 +323,7 @@ void onSofteners(resp, data) {
         sendIfChanged("lastReport", localTime(state.lastReport as Long))
     }
     state.retries = 0
+    state.remove("holdUntil")
     unschedule("retryCheck")
     sendEvent(name: "lastUpdated", value: localTime(now()))
     sendIfChanged("updateStatus", "OK")
@@ -316,12 +343,16 @@ private void signInFailed(Map reply) {
     }
 }
 
-/** Keeps the last readings, says what went wrong and, unless told not to, tries again soon. */
+/**
+ *  Keeps the last readings, says what went wrong and tries again soon. With retry false, someone
+ *  has to put it right first, so scheduled checks wait too. Refresh and saving Preferences don't.
+ */
 private void failed(String why, Boolean retry = true) {
     Integer tries = ((state.retries ?: 0) as Integer) + 1
     state.retries = tries
     sendIfChanged("updateStatus", "Error: ${why}")
     log.warn "${device.displayName}: check failed: ${why}"
+    if (!retry) state.holdUntil = now() + HOLD_MS
     if (retry && tries <= RETRY_MINUTES.size()) runIn(60 * (RETRY_MINUTES[tries - 1] as Integer), "retryCheck")
     updateHealth()
 }
